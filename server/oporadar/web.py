@@ -197,14 +197,24 @@ def programador(db, cfg):
     hh, mm = [int(x) for x in cfg.get("hora_barrida", "09:20").split(":")]
     cada = float(cfg.get("vigilar_cada_horas", 4)) * 3600
     ultimo, ultima_vig = None, 0
+    reintento, n_reintentos = None, 0
     time.sleep(20)  # deja que la red (WiFi/Tailscale) se levante tras un reinicio
     while True:
         ahora = dt.datetime.now()
         hoy = ahora.date()
-        if ultimo != hoy and (ahora.hour, ahora.minute) >= (hh, mm):
-            log.info("Barrida diaria programada")
+        toca = ultimo != hoy and (ahora.hour, ahora.minute) >= (hh, mm)
+        if toca or (reintento and time.time() >= reintento):
+            log.info("Barrida %s", "diaria programada" if toca else f"de reintento ({n_reintentos})")
+            if toca:
+                n_reintentos = 0
             scan.barrida(db, cfg)
             ultimo = hoy
+            # si algo falló (corte de red, web caída), se reintenta a los 30 min, hasta 6 veces al día
+            if scan.estado.get("fallidas") and n_reintentos < 6:
+                n_reintentos += 1
+                reintento = time.time() + 30 * 60
+            else:
+                reintento = None
         if time.time() - ultima_vig >= cada and 7 <= ahora.hour <= 23:
             n = vigilar.revisar_todas(db, cfg["data_dir"])
             log.info("Páginas vigiladas revisadas: %d documentos nuevos", n)
@@ -215,6 +225,7 @@ def programador(db, cfg):
 def servir(db, cfg):
     try:
         scan.rellenar_titulares(db, cfg)
+        scan.recalcular(db, cfg)
     except Exception as e:
         log.warning("No se pudieron completar titulares antiguos: %s", e)
     threading.Thread(target=programador, args=(db, cfg), daemon=True).start()

@@ -88,13 +88,19 @@ class T(unittest.TestCase):
         self.assertTrue(gsi and gsi[0]["grupos"] == ["A2"])
 
     def test_alerta_error(self):
+        salud._seguidos.clear()
         self.bocyl_roto = True
-        scan.barrida(self.db, self.cfg, dias=2)
+        scan.barrida(self.db, self.cfg, dias=2)  # un fallo suelto todavía no avisa
+        self.assertFalse([a for a in self.db.alertas_recientes() if a["fuente"] == "BOCYL"])
+        scan.barrida(self.db, self.cfg, dias=2, forzar=True)  # segundo intento seguido: ahora sí
         al = self.db.alertas_recientes()
         self.assertTrue(any(a["fuente"] == "BOCYL" and "No consigo leer" in a["texto"] for a in al), al)
         n = len(al)
-        scan.barrida(self.db, self.cfg, dias=2)  # mismo día: no se repite
+        scan.barrida(self.db, self.cfg, dias=2, forzar=True)  # mismo día: no se repite
         self.assertEqual(len(self.db.alertas_recientes()), n)
+        self.bocyl_roto = False
+        scan.barrida(self.db, self.cfg, dias=2, forzar=True)  # vuelve a funcionar: el aviso se da por resuelto
+        self.assertFalse([a for a in self.db.alertas_recientes() if a["fuente"] == "BOCYL" and "No consigo" in a["texto"]])
 
     def test_alerta_vacia(self):
         # BOCYL devuelve 0 anuncios varios días laborables seguidos → posible cambio de web

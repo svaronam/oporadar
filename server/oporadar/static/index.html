@@ -395,7 +395,7 @@ function pintarAlertas(al){
   const mostrar = al.filter(a => !vistas.includes(a.id));
   const box = $("#alertas");
   box.hidden = !mostrar.length;
-  box.innerHTML = mostrar.map(a => `<div class="alerta"><b>⚠ ${esc(a.fuente)}</b><span>${esc(a.texto)}</span>
+  box.innerHTML = mostrar.map(a => `<div class="alerta"><b>⚠ ${a.fuente==="RED" ? "Sin conexión" : esc(a.fuente)}</b><span>${esc(a.texto)}</span>
     <button data-al="${a.id}" title="Ocultar">✕</button></div>`).join("");
 }
 $("#alertas").addEventListener("click", ev => {

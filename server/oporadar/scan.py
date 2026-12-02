@@ -1,5 +1,6 @@
 """La barrida diaria: recorre las fuentes, filtra lo de informática, puntúa y guarda."""
 import datetime as dt
+import re
 import logging
 import threading
 import time
@@ -88,7 +89,7 @@ def barrida(db, cfg, dias=None, forzar=False):
     if not _lock.acquire(blocking=False):
         return -1
     try:
-        estado.update(en_curso=True, inicio=time.time(), mensaje="Barrida en curso", nuevos=0)
+        estado.update(en_curso=True, inicio=time.time(), mensaje="Barrida en curso", nuevos=0, fallidas=[], ok=[])
         hoy = dt.date.today()
         dias = dias or cfg.get("dias_atras", 4)
         total = 0
@@ -109,7 +110,7 @@ def barrida(db, cfg, dias=None, forzar=False):
             desde = hoy - dt.timedelta(days=dias)
             total += _una(fuente["nombre"], hoy, lambda fu=fuente: rss.candidatos(fu, desde), db, cfg, hoy)
         try:
-            salud.revisar(db, hoy)
+            salud.revisar(db, hoy, estado.get("fallidas") or [], estado.get("ok") or [])
         except Exception as e:  # pragma: no cover
             log.warning("Revisión de salud fallida: %s", e)
         estado.update(mensaje=f"Barrida terminada: {total} nuevas", nuevos=total)
@@ -140,12 +141,14 @@ def _una(nombre, fecha, obtener, db, cfg, hoy=None):
         cands = obtener()
         n, fallos = _procesar(cands, db, cfg, resumen)
         _marcar(db, nombre, fecha, hoy, cands, resumen, fallos)
+        estado.setdefault("ok", []).append(nombre)
         log.info("%s %s: %d revisados, %d de informática, %d nuevos%s", nombre, fecha, resumen["revisados"],
                  resumen["encontrados"], n, f", {fallos} sin leer" if fallos else "")
         return n
     except Exception as e:
         log.error("%s %s falló: %s\n%s", nombre, fecha, e, traceback.format_exc())
         _marcar(db, nombre, fecha, hoy, [], resumen, 0, f"{type(e).__name__}: {e}")
+        estado.setdefault("fallidas", []).append((nombre, f"{type(e).__name__}: {e}"))
         return 0
 
 
@@ -158,6 +161,7 @@ def _bopv(fechas, db, cfg, hoy):
         log.error("BOPV falló: %s", e)
         for f in fechas:
             db.marcar_escaneo("BOPV", f.isoformat(), False, 0, 0, f"{type(e).__name__}: {e}"[:300])
+        estado.setdefault("fallidas", []).append(("BOPV", f"{type(e).__name__}: {e}"))
         return 0
     total = 0
     for f in fechas:
@@ -184,3 +188,29 @@ def rellenar_titulares(db, cfg):
         n += 1
     if n:
         log.info("Titulares calculados para %d anuncios antiguos", n)
+
+
+def recalcular(db, cfg):
+    """Al arrancar: aplica las reglas nuevas de acceso/grupo/puntuación a lo ya guardado (sin volver a descargar)."""
+    import json
+    n = 0
+    for it in db.listar(limite=100000, ocultar_descartadas=False):
+        if it["fuente"] == "MANUAL" or it.get("score") is None:
+            continue
+        tn = norm(it["titulo"])
+        c = dict(it)
+        c["acceso"] = classify.detectar_acceso(norm(it["titulo"] + " " + (it.get("detalle") or "")), tn)
+        if c["grupos"] == ["A1/A2"]:
+            if "clase superior" in (it.get("escala") or "") or re.search(r"tecnic\w*(/a)? superior", tn):
+                c["grupos"], c["grupo_inferido"] = ["A1"], True
+            elif "clase media" in (it.get("escala") or "") or re.search(r"gestion|tecnic\w*(/a)? medio", tn):
+                c["grupos"], c["grupo_inferido"] = ["A2"], True
+        score, nivel, desglose = classify.puntuar(c, cfg.get("pesos"), cfg.get("grupos"))
+        if (score, nivel, c["acceso"], c["grupos"]) != (it["score"], it["nivel"], it["acceso"], it["grupos"]):
+            db.actualizar_campos(it["id"], acceso=c["acceso"], grupos=c["grupos"],
+                                 grupo_inferido=1 if c.get("grupo_inferido") else 0, score=score, nivel=nivel,
+                                 desglose=json.dumps(desglose, ensure_ascii=False))
+            n += 1
+    if n:
+        log.info("Puntuación recalculada en %d anuncios guardados", n)
+    return n

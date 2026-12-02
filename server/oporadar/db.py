@@ -59,6 +59,8 @@ class DB:
                 if col not in tiene:
                     c.execute(f"ALTER TABLE items ADD COLUMN {col} {tipo}")
             c.execute("UPDATE items SET estado='apuntado' WHERE estado='presentado'")
+            if "resuelta" not in {r["name"] for r in c.execute("PRAGMA table_info(alertas)")}:
+                c.execute("ALTER TABLE alertas ADD COLUMN resuelta INTEGER DEFAULT 0")
 
     @contextlib.contextmanager
     def _c(self):
@@ -136,12 +138,18 @@ class DB:
 
     def alertas_desde(self, aid, limite=20):
         with self._c() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM alertas WHERE id>? ORDER BY id LIMIT ?", (aid, limite))]
+            return [dict(r) for r in c.execute("SELECT * FROM alertas WHERE id>? AND COALESCE(resuelta,0)=0 ORDER BY id LIMIT ?", (aid, limite))]
 
     def alertas_recientes(self, horas=72):
         with self._c() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM alertas WHERE ts>? ORDER BY id DESC",
+            return [dict(r) for r in c.execute("SELECT * FROM alertas WHERE ts>? AND COALESCE(resuelta,0)=0 ORDER BY id DESC",
                                                (time.time() - horas * 3600,))]
+
+    def resolver_alertas(self, fuente, tipos=("error", "red", "vacio")):
+        """La fuente vuelve a funcionar: sus avisos dejan de mostrarse."""
+        with self.lock, self._c() as c:
+            for t in tipos:
+                c.execute("UPDATE alertas SET resuelta=1 WHERE fuente=? AND clave LIKE ?", (fuente, f"%:{t}:%"))
 
     def max_alerta(self):
         with self._c() as c:

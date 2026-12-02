@@ -174,9 +174,17 @@ def detectar_vinculo(t, ancla):
 
 
 # ---------------------------------------------------------------- acceso
-def detectar_acceso(t):
+LIBRE_RX = re.compile(r"turno (de acceso )?libre|acceso libre|ingreso libre|sistema general de acceso libre|"
+                      r"(oposicion|concurso\W{0,3}oposicion|convocatoria) libre|\bpor libre\b|turno general")
+
+
+def detectar_acceso(t, titulo_n=""):
+    """'interna' si sólo es promoción interna. Si el título lo dice y no menciona turno libre, manda el título
+    (el cuerpo suele citar la "libre designación", "libre circulación"... que no tienen nada que ver)."""
+    if re.search(r"promocion interna", titulo_n) and not LIBRE_RX.search(titulo_n):
+        return "interna"
     interna = bool(re.search(r"promocion interna", t))
-    libre = bool(re.search(r"turno libre|acceso libre|ingreso libre|turno de acceso libre|sistema general de acceso libre|\blibre\b", t))
+    libre = bool(LIBRE_RX.search(t))
     if interna and not libre:
         return "interna"
     if libre:
@@ -422,7 +430,7 @@ def clasificar(titulo, texto="", departamento="", fuente="BOE", fecha_pub=None, 
         "tipo": detectar_tipo(tn, xn),
         "sistema": detectar_sistema(todo, ancla_t),
         "vinculo": detectar_vinculo(todo, ancla_t),
-        "acceso": detectar_acceso(todo),
+        "acceso": detectar_acceso(todo, tn),
         "zona": detectar_zona(tn, dn, xn, fuente_zona),
         "organismo": detectar_organismo(titulo, departamento),
     }
@@ -433,6 +441,12 @@ def clasificar(titulo, texto="", departamento="", fuente="BOE", fecha_pub=None, 
     c["detalle"] = _detalle(texto, ancla) or ""
     c["puesto"] = detectar_puesto(titulo, texto)
     c["escala"] = detectar_escala(todo, ancla_t)
+    # "Grupo A" sin subgrupo: la clase de la escala lo concreta (superior = A1, media = A2)
+    if c["grupos"] == ["A1/A2"]:
+        if "clase superior" in c["escala"] or re.search(r"tecnic\w*(/a)? superior", tn):
+            c["grupos"], c["grupo_inferido"] = ["A1"], True
+        elif "clase media" in c["escala"] or re.search(r"gestion|tecnic\w*(/a)? medio", tn):
+            c["grupos"], c["grupo_inferido"] = ["A2"], True
     c["lugar"], c["km"] = lugar_y_km(c["organismo"], titulo, c["zona"])
     c["score"], c["nivel"], c["desglose"] = puntuar(c, pesos, grupos_ok)
     return c
